@@ -8,7 +8,7 @@ import { db, auth } from './firebase';
 import { 
   collection, 
   addDoc, 
-  getDocs, 
+  getDocsFromServer, 
   deleteDoc, 
   updateDoc, 
   doc 
@@ -70,6 +70,7 @@ export default function App() {
   const [subjects, setSubjects] = useState([]);
   const [branches, setBranches] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [isAdminOpen, setIsAdminOpen] = useState(false);
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
@@ -130,10 +131,11 @@ export default function App() {
   const fetchData = async () => {
     try {
       setLoading(true);
+      setLoadError(false);
       const [resSnap, subjSnap, branchSnap] = await Promise.all([
-        withTimeout(getDocs(collection(db, 'resources'))),
-        withTimeout(getDocs(collection(db, 'subjects'))),
-        withTimeout(getDocs(collection(db, 'branches')))
+        withTimeout(getDocsFromServer(collection(db, 'resources'))),
+        withTimeout(getDocsFromServer(collection(db, 'subjects'))),
+        withTimeout(getDocsFromServer(collection(db, 'branches')))
       ]);
 
       const loadedResources = resSnap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -153,6 +155,7 @@ export default function App() {
       }
     } catch (err) {
       console.error("Firestore sync error: ", err);
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -353,7 +356,30 @@ export default function App() {
               </div>
             </div>
 
-            {currentBranchSubjects.length === 0 ? (
+            {loading ? (
+              <div className={`border rounded-3xl p-16 text-center max-w-xl mx-auto shadow-sm ${
+                darkMode ? 'bg-white/5 border-white/10' : 'bg-white/60 border-[#d2d2d7]'
+              }`}>
+                <div className="w-10 h-10 border-4 border-[#0071e3]/20 border-t-[#0071e3] rounded-full animate-spin mx-auto mb-4" />
+                <p className={`text-sm font-medium ${darkMode ? 'text-neutral-300' : 'text-[#86868b]'}`}>
+                  Loading subjects...
+                </p>
+              </div>
+            ) : loadError ? (
+              <div className={`border rounded-3xl p-16 text-center max-w-xl mx-auto shadow-sm ${
+                darkMode ? 'bg-white/5 border-white/10' : 'bg-white/60 border-[#d2d2d7]'
+              }`}>
+                <p className={`text-sm mb-5 ${darkMode ? 'text-neutral-300' : 'text-[#86868b]'}`}>
+                  Couldn't load. Check your internet and try again.
+                </p>
+                <button
+                  onClick={fetchData}
+                  className="px-5 py-2.5 bg-[#0071e3] hover:bg-[#0077ed] text-white text-xs font-medium rounded-full shadow-sm transition active:scale-95"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : currentBranchSubjects.length === 0 ? (
               <div className={`border rounded-3xl p-16 text-center max-w-xl mx-auto shadow-sm ${
                 darkMode ? 'bg-white/5 border-white/10' : 'bg-white/60 border-[#d2d2d7]'
               }`}>
@@ -462,10 +488,7 @@ export default function App() {
                     />
                   </div>
 
-                  {loading ? (
-                    <p className="text-xs text-[#86868b] text-center py-10">Loading synced files...</p>
-                  ) : (
-                    <div className="space-y-3">
+                  <div className="space-y-3">
                       {filteredDisplayItems.length > 0 ? (
                         filteredDisplayItems.map((item) => {
                           const isBookmarked = bookmarks.some(b => b.id === item.id);
@@ -534,7 +557,6 @@ export default function App() {
                         <p className="text-xs text-[#86868b] text-center py-10">No materials uploaded here yet.</p>
                       )}
                     </div>
-                  )}
                 </div>
               </div>
             )}
