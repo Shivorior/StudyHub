@@ -147,6 +147,21 @@ export default function App() {
   hasDataRef.current = hasData;
   const isFirstFilterRunRef = useRef(true);
   const rackRef = useRef(null);
+  const rackAnimRef = useRef({ rafId: null, targetLeft: null });
+
+  const cancelRackGlide = () => {
+    const anim = rackAnimRef.current;
+    if (anim.rafId !== null) {
+      cancelAnimationFrame(anim.rafId);
+      anim.rafId = null;
+    }
+    anim.targetLeft = null;
+    if (rackRef.current) {
+      delete rackRef.current.dataset.gliding;
+    }
+  };
+
+  useEffect(() => () => cancelRackGlide(), []);
 
   useEffect(() => {
     localStorage.setItem('padhleladle_theme', darkMode ? 'dark' : 'light');
@@ -203,10 +218,11 @@ export default function App() {
   }, [selectedSemester]);
 
   useEffect(() => {
+    cancelRackGlide();
     if (rackRef.current) {
       rackRef.current.scrollLeft = 0;
     }
-  }, [selectedBranch, selectedSemester, selectedSubject, activeTab]);
+  }, [selectedBranch, selectedSemester, selectedSubject, activeTab, currentView]);
 
   const toggleBookmark = (item) => {
     setBookmarks(prev => {
@@ -408,26 +424,83 @@ export default function App() {
     (item.description && item.description.toLowerCase().includes(searchQuery.toLowerCase()))
   );
 
-  const scrollRack = (delta) => {
-    if (!rackRef.current) return;
+  const glideRackTo = (targetLeft) => {
+    const el = rackRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const clampedTarget = Math.max(0, Math.min(maxScroll, targetLeft));
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    rackRef.current.scrollBy({ left: delta, behavior: reduced ? 'auto' : 'smooth' });
+    if (reduced) {
+      cancelRackGlide();
+      el.scrollLeft = clampedTarget;
+      return;
+    }
+
+    const anim = rackAnimRef.current;
+    if (anim.rafId !== null) {
+      cancelAnimationFrame(anim.rafId);
+    }
+
+    const startLeft = el.scrollLeft;
+    const distance = clampedTarget - startLeft;
+    if (Math.abs(distance) < 0.5) {
+      el.scrollLeft = clampedTarget;
+      anim.rafId = null;
+      anim.targetLeft = null;
+      delete el.dataset.gliding;
+      return;
+    }
+
+    el.dataset.gliding = 'true';
+    anim.targetLeft = clampedTarget;
+    const duration = 450;
+    const startTime = performance.now();
+
+    const step = (now) => {
+      const elapsed = now - startTime;
+      const t = Math.min(1, elapsed / duration);
+      const eased = 1 - Math.pow(1 - t, 3.5);
+      el.scrollLeft = startLeft + distance * eased;
+      if (t < 1) {
+        anim.rafId = requestAnimationFrame(step);
+      } else {
+        el.scrollLeft = clampedTarget;
+        anim.rafId = null;
+        anim.targetLeft = null;
+        delete el.dataset.gliding;
+      }
+    };
+
+    anim.rafId = requestAnimationFrame(step);
+  };
+
+  const scrollRack = (direction) => {
+    const el = rackRef.current;
+    if (!el) return;
+    const firstCard = el.querySelector('.desk-hang');
+    const style = getComputedStyle(el);
+    const gap = parseFloat(style.columnGap || style.gap) || 24;
+    const cardStep = firstCard ? firstCard.offsetWidth + gap : 256;
+    const anim = rackAnimRef.current;
+    const baseLeft = anim.rafId !== null && anim.targetLeft !== null ? anim.targetLeft : el.scrollLeft;
+    glideRackTo(baseLeft + direction * cardStep);
   };
 
   const handleRackKeyDown = (e) => {
-    if (!rackRef.current) return;
+    const el = rackRef.current;
+    if (!el) return;
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      scrollRack(-256);
+      scrollRack(-1);
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      scrollRack(256);
+      scrollRack(1);
     } else if (e.key === 'Home') {
       e.preventDefault();
-      rackRef.current.scrollTo({ left: 0, behavior: 'auto' });
+      glideRackTo(0);
     } else if (e.key === 'End') {
       e.preventDefault();
-      rackRef.current.scrollTo({ left: rackRef.current.scrollWidth, behavior: 'auto' });
+      glideRackTo(el.scrollWidth);
     }
   };
 
@@ -676,7 +749,7 @@ export default function App() {
                         className="desk-arrow"
                         aria-label="Previous files"
                         onClick={() => {
-                          scrollRack(-256);
+                          scrollRack(-1);
                           playPop(330, muted);
                         }}
                       >
@@ -687,7 +760,7 @@ export default function App() {
                         className="desk-arrow"
                         aria-label="Next files"
                         onClick={() => {
-                          scrollRack(256);
+                          scrollRack(1);
                           playPop(450, muted);
                         }}
                       >
@@ -754,6 +827,7 @@ export default function App() {
                       subjectName={currentSubjectData?.name}
                       bookmarks={bookmarks}
                       rackRef={rackRef}
+                      rackAnimKey={`${selectedBranch}|${selectedSemester}|${selectedSubject}|${activeTab}|${currentView}`}
                       onPreview={(item) => {
                         setPreviewItem(item);
                         playPop(360, muted);
@@ -761,6 +835,7 @@ export default function App() {
                       onToggleBookmark={toggleBookmark}
                       onDownload={() => playPop(420, muted)}
                       onRackKeyDown={handleRackKeyDown}
+                      onCancelGlide={cancelRackGlide}
                     />
                   </section>
                 </div>
