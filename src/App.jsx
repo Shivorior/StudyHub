@@ -1,20 +1,27 @@
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { 
-  Lock, X, FileText, Download, Eye, ChevronRight, ChevronDown, Clock, 
-  Search, Trash2, Moon, Sun, 
-  Bookmark, Star, ArrowDownToLine, Menu 
+import {
+  Lock, X, Download, Eye, ChevronDown, Clock,
+  Search, Trash2, Moon, Sun,
+  Bookmark, Star, ArrowDownToLine, Volume2, VolumeX
 } from 'lucide-react';
 import { db, auth } from './firebase';
-import { 
-  collection, 
-  getDocs 
+import {
+  collection,
+  getDocs
 } from 'firebase/firestore/lite';
 import { signInWithEmailAndPassword, signOut, onAuthStateChanged } from 'firebase/auth';
 import { withTimeout, getSemester } from './utils';
+import Wallet from './desk/Wallet';
+import Rack from './desk/Rack';
+import { getSubjectColor } from './desk/palette';
+import { playPop } from './desk/sound';
 
 const AdminSuite = lazy(() => import('./AdminSuite'));
 
 const CACHE_KEY = 'padhleladle_cache_v1';
+const VIEW_DESKTOP_KEY = 'padhleladle_view_desktop';
+const VIEW_MOBILE_KEY = 'padhleladle_view';
+const MUTE_KEY = 'padhleladle_muted';
 
 const readCache = () => {
   try {
@@ -33,6 +40,28 @@ const readCache = () => {
     return parsed;
   } catch {
     return null;
+  }
+};
+
+const readView = (key, fallback) => {
+  try {
+    const saved = localStorage.getItem(key);
+    return saved === 'rack' || saved === 'list' ? saved : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+const readIsDesktop = () => {
+  if (typeof window === 'undefined' || !window.matchMedia) return true;
+  return window.matchMedia('(min-width: 760px)').matches;
+};
+
+const readMuted = () => {
+  try {
+    return localStorage.getItem(MUTE_KEY) === 'true';
+  } catch {
+    return false;
   }
 };
 
@@ -58,14 +87,33 @@ export default function App() {
   const [passwordInput, setPasswordInput] = useState('');
   const [currentUser, setCurrentUser] = useState(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [viewMode, setViewMode] = useState('viewer'); 
+  const [viewMode, setViewMode] = useState('viewer');
 
-  // Feature 1: Dark Mode
+  // Theme
   const [darkMode, setDarkMode] = useState(() => {
     return (localStorage.getItem('padhleladle_theme') || localStorage.getItem('flowstate_theme') || localStorage.getItem('studyhub_theme')) === 'dark';
   });
 
-  // Feature 2: Bookmarks / Favorites Drawer
+  // Sound mute setting
+  const [muted, setMuted] = useState(() => readMuted());
+
+  // Rack / List views remembered separately for laptop and phone
+  const [isDesktop, setIsDesktop] = useState(() => readIsDesktop());
+  const [desktopView, setDesktopView] = useState(() => readView(VIEW_DESKTOP_KEY, 'rack'));
+  const [mobileView, setMobileView] = useState(() => readView(VIEW_MOBILE_KEY, 'list'));
+  const currentView = isDesktop ? desktopView : mobileView;
+  const setCurrentView = (nextView) => {
+    if (isDesktop) {
+      setDesktopView(nextView);
+    } else {
+      setMobileView(nextView);
+    }
+  };
+
+  // Phone wallet collapsed by default
+  const [isWalletOpen, setIsWalletOpen] = useState(false);
+
+  // Bookmarks Drawer
   const [bookmarks, setBookmarks] = useState(() => {
     const saved = localStorage.getItem('padhleladle_bookmarks') || localStorage.getItem('flowstate_bookmarks') || localStorage.getItem('studyhub_bookmarks');
     return saved ? JSON.parse(saved) : [];
@@ -90,7 +138,6 @@ export default function App() {
     const branchSubjs = initialCache.subjects.filter(s => s.branchId === branch && getSemester(s) === sem);
     return branchSubjs.length > 0 ? branchSubjs[0].id : '';
   });
-  const [isSubjectDrawerOpen, setIsSubjectDrawerOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('files');
   const [searchQuery, setSearchQuery] = useState('');
   const [previewItem, setPreviewItem] = useState(null);
@@ -99,39 +146,53 @@ export default function App() {
   const hasDataRef = useRef(hasData);
   hasDataRef.current = hasData;
   const isFirstFilterRunRef = useRef(true);
-
-  const subjectBtnRef = useRef(null);
-  const subjectDrawerRef = useRef(null);
-  const wasSubjectDrawerOpen = useRef(false);
-
-  useEffect(() => {
-    if (isSubjectDrawerOpen) {
-      wasSubjectDrawerOpen.current = true;
-      const prevOverflow = document.body.style.overflow;
-      document.body.style.overflow = 'hidden';
-      subjectDrawerRef.current?.focus();
-
-      const handleKeyDown = (e) => {
-        if (e.key === 'Escape') {
-          setIsSubjectDrawerOpen(false);
-        }
-      };
-      window.addEventListener('keydown', handleKeyDown);
-
-      return () => {
-        document.body.style.overflow = prevOverflow;
-        window.removeEventListener('keydown', handleKeyDown);
-      };
-    } else if (wasSubjectDrawerOpen.current) {
-      wasSubjectDrawerOpen.current = false;
-      subjectBtnRef.current?.focus();
-    }
-  }, [isSubjectDrawerOpen]);
+  const rackRef = useRef(null);
 
   useEffect(() => {
     localStorage.setItem('padhleladle_theme', darkMode ? 'dark' : 'light');
     document.documentElement.setAttribute('data-theme', darkMode ? 'dark' : 'light');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', darkMode ? '#0e0e13' : '#f4f2ec');
+    }
   }, [darkMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MUTE_KEY, muted ? 'true' : 'false');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [muted]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+    const mq = window.matchMedia('(min-width: 760px)');
+    const handleChange = (e) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    if (mq.addEventListener) {
+      mq.addEventListener('change', handleChange);
+      return () => mq.removeEventListener('change', handleChange);
+    }
+    mq.addListener(handleChange);
+    return () => mq.removeListener(handleChange);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(VIEW_DESKTOP_KEY, desktopView);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [desktopView]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(VIEW_MOBILE_KEY, mobileView);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [mobileView]);
 
   useEffect(() => {
     localStorage.setItem('padhleladle_branch', selectedBranch);
@@ -141,6 +202,12 @@ export default function App() {
     localStorage.setItem('padhleladle_semester', String(selectedSemester));
   }, [selectedSemester]);
 
+  useEffect(() => {
+    if (rackRef.current) {
+      rackRef.current.scrollLeft = 0;
+    }
+  }, [selectedBranch, selectedSemester, selectedSubject, activeTab]);
+
   const toggleBookmark = (item) => {
     setBookmarks(prev => {
       const exists = prev.some(b => b.id === item.id);
@@ -148,9 +215,10 @@ export default function App() {
       localStorage.setItem('padhleladle_bookmarks', JSON.stringify(updated));
       return updated;
     });
+    playPop(460, muted);
   };
 
-  // Feature 3: Download All Current Tab Items
+  // Download All Current Tab Items
   const handleDownloadAll = (itemsToDownload) => {
     if (!itemsToDownload || itemsToDownload.length === 0) return;
     if (confirm(`Download all ${itemsToDownload.length} files in this view?`)) {
@@ -163,7 +231,7 @@ export default function App() {
           document.body.appendChild(downloadLink);
           downloadLink.click();
           document.body.removeChild(downloadLink);
-        }, index * 400); // Stagger requests to avoid browser popup blockers
+        }, index * 400);
       });
     }
   };
@@ -241,7 +309,6 @@ export default function App() {
       setCurrentUser(user);
       if (user) {
         setIsAuthenticated(true);
-        // Only jump directly to admin if the secret hash is explicitly present in the URL
         const hash = decodeURIComponent(window.location.hash);
         if (hash === '#parth!' || window.location.hash === '#parth!') {
           setViewMode('admin');
@@ -260,9 +327,7 @@ export default function App() {
     const handleHashChange = () => {
       const hash = decodeURIComponent(window.location.hash);
       if (hash === '#parth!' || window.location.hash === '#parth!') {
-        // Clean the URL bar so the secret codeword disappears immediately
         window.history.replaceState(null, '', window.location.pathname);
-        // Open the login prompt
         setIsAdminOpen(true);
       }
     };
@@ -299,14 +364,12 @@ export default function App() {
     } catch (err) {
       console.error("Sign out error:", err);
     } finally {
-      // CRITICAL: Reset both flags so the modal asks for credentials every time
       setCurrentUser(null);
       setIsAuthenticated(false);
       setIsAdminOpen(false);
       setViewMode('viewer');
       setPasswordInput('');
       setEmailInput('');
-      // Clean the URL address bar completely
       window.history.replaceState(null, '', window.location.pathname);
     }
   };
@@ -320,7 +383,9 @@ export default function App() {
   };
 
   const currentBranchSubjects = subjects.filter(s => s.branchId === selectedBranch && getSemester(s) === selectedSemester);
-  const currentSubjectData = currentBranchSubjects.find(s => s.id === selectedSubject);
+  const currentSubjectIndex = currentBranchSubjects.findIndex(s => s.id === selectedSubject);
+  const currentSubjectData = currentSubjectIndex >= 0 ? currentBranchSubjects[currentSubjectIndex] : undefined;
+  const activeSubjectColor = getSubjectColor(currentSubjectIndex >= 0 ? currentSubjectIndex : 0);
 
   // Backwards-compatible resource matching
   const subjectIds = new Set(subjects.map(s => s.id));
@@ -343,33 +408,55 @@ export default function App() {
     (item.description && item.description.toLowerCase().includes(searchQuery.toLowerCase()))
   );
 
+  const scrollRack = (delta) => {
+    if (!rackRef.current) return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    rackRef.current.scrollBy({ left: delta, behavior: reduced ? 'auto' : 'smooth' });
+  };
+
+  const handleRackKeyDown = (e) => {
+    if (!rackRef.current) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      scrollRack(-256);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      scrollRack(256);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      rackRef.current.scrollTo({ left: 0, behavior: 'auto' });
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      rackRef.current.scrollTo({ left: rackRef.current.scrollWidth, behavior: 'auto' });
+    }
+  };
+
   return (
-    <div className="min-h-screen font-sans transition-colors duration-200 bg-[var(--bg-page)] text-[var(--text-main)] selection:bg-[var(--accent)] selection:text-[var(--accent-text)]">
+    <div
+      className="min-h-screen bg-[var(--bg-page)] text-[var(--text-main)] selection:bg-[var(--accent)] selection:text-[var(--accent-text)]"
+      style={{ '--n': activeSubjectColor }}
+    >
       {/* Header */}
-      <header className="sticky top-0 z-40 border-b px-3 py-3 sm:px-6 lg:px-8 lg:py-4 flex flex-wrap justify-between items-center gap-x-3 gap-y-2.5 transition-colors bg-[var(--bg-card)] border-[var(--border-color)]">
-        <button 
-          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} 
-          className="order-1 shrink-0 flex items-center space-x-3 text-left group focus:outline-none min-h-[44px]"
+      <header className="desk-header">
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          className="desk-brand"
         >
-          <div className="w-11 h-11 rounded-full flex items-center justify-center font-bold text-base transition-colors bg-[var(--text-main)] text-[var(--bg-card)] group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-text)] shrink-0">
-            PL
-          </div>
-          <div>
-            <h1 className="text-[20px] lg:text-[24px] leading-tight font-semibold font-paper-serif tracking-tight transition-colors group-hover:text-[var(--accent)]">
-              Padhle Ladle
-            </h1>
-            <p className="text-[13px] lg:text-[15px] text-[var(--text-muted)]">{YEAR_LABELS[selectedYear - 1]} Engineering</p>
-          </div>
+          <b className="desk-brand-title">Padhle Ladle</b>
         </button>
 
         {viewMode === 'viewer' && (
-          <div className="order-3 w-full lg:order-2 lg:w-auto flex flex-wrap justify-center items-center gap-2">
-            <div className="relative max-w-full">
+          <div className="desk-selectors">
+            <div className="desk-chip-select-wrap">
               <select
                 aria-label="Select Branch"
                 value={selectedBranch}
-                onChange={(e) => setSelectedBranch(e.target.value)}
-                className="appearance-none min-h-[44px] pl-3.5 pr-9 py-2 sm:pl-4 sm:pr-10 rounded-md text-[16px] font-medium transition border focus:outline-none focus:border-[var(--accent)] cursor-pointer max-w-full bg-[var(--bg-page)] border-[var(--border-color)] text-[var(--text-main)]"
+                onChange={(e) => {
+                  setSelectedBranch(e.target.value);
+                  playPop(420, muted);
+                }}
+                className="desk-chip desk-chip-select"
               >
                 {[...branches]
                   .sort((a, b) => {
@@ -378,421 +465,409 @@ export default function App() {
                     return a.branchCode.localeCompare(b.branchCode);
                   })
                   .map(branch => (
-                    <option
-                      key={branch.id || branch.branchCode}
-                      value={branch.branchCode}
-                      className="bg-[var(--bg-card)] text-[var(--text-main)]"
-                    >
+                    <option key={branch.id || branch.branchCode} value={branch.branchCode}>
                       {branch.branchCode}
                     </option>
                   ))}
               </select>
-              <ChevronDown className="w-5 h-5 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+              <ChevronDown className="desk-chip-chevron" aria-hidden="true" />
             </div>
 
-            <div className="relative max-w-full">
+            <div className="desk-chip-select-wrap">
               <select
                 aria-label="Select Year"
                 value={selectedYear}
-                onChange={(e) => handleYearSelect(Number(e.target.value))}
-                className="appearance-none min-h-[44px] pl-3.5 pr-9 py-2 sm:pl-4 sm:pr-10 rounded-md text-[16px] font-medium transition border focus:outline-none focus:border-[var(--accent)] cursor-pointer max-w-full bg-[var(--bg-page)] border-[var(--border-color)] text-[var(--text-main)]"
+                onChange={(e) => {
+                  handleYearSelect(Number(e.target.value));
+                  playPop(420, muted);
+                }}
+                className="desk-chip desk-chip-select"
               >
                 {[1, 2, 3, 4].map(year => (
-                  <option
-                    key={year}
-                    value={year}
-                    className="bg-[var(--bg-card)] text-[var(--text-main)]"
-                  >
+                  <option key={year} value={year}>
                     Year {year}
                   </option>
                 ))}
               </select>
-              <ChevronDown className="w-5 h-5 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+              <ChevronDown className="desk-chip-chevron" aria-hidden="true" />
             </div>
 
-            <div className="relative max-w-full">
+            <div className="desk-chip-select-wrap">
               <select
                 aria-label="Select Semester"
                 value={selectedSemester}
-                onChange={(e) => setSelectedSemester(Number(e.target.value))}
-                className="appearance-none min-h-[44px] pl-3.5 pr-9 py-2 sm:pl-4 sm:pr-10 rounded-md text-[16px] font-medium transition border focus:outline-none focus:border-[var(--accent)] cursor-pointer max-w-full bg-[var(--bg-page)] border-[var(--border-color)] text-[var(--text-main)]"
+                onChange={(e) => {
+                  setSelectedSemester(Number(e.target.value));
+                  playPop(420, muted);
+                }}
+                className="desk-chip desk-chip-select"
               >
                 {yearSemesters.map(sem => (
-                  <option
-                    key={sem}
-                    value={sem}
-                    className="bg-[var(--bg-card)] text-[var(--text-main)]"
-                  >
+                  <option key={sem} value={sem}>
                     Semester {sem}
                   </option>
                 ))}
               </select>
-              <ChevronDown className="w-5 h-5 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+              <ChevronDown className="desk-chip-chevron" aria-hidden="true" />
             </div>
           </div>
         )}
 
-        <div className="order-2 lg:order-3 flex items-center space-x-2 sm:space-x-2.5 shrink-0">
-          {/* Favorites Drawer Toggle */}
+        <div className="desk-header-actions">
+          {/* Bookmarks Drawer Toggle */}
           <button
-            onClick={() => setIsBookmarkDrawerOpen(true)}
-            className="min-w-[44px] min-h-[44px] p-2.5 rounded-md border transition relative flex items-center justify-center bg-[var(--bg-page)] border-[var(--border-color)] hover:border-[var(--accent)] text-[var(--text-main)]"
+            type="button"
+            onClick={() => {
+              setIsBookmarkDrawerOpen(true);
+              playPop(380, muted);
+            }}
+            className="desk-icon-chip"
             title="Saved Bookmarks"
+            aria-label={`Saved Bookmarks (${bookmarks.length})`}
           >
-            <Bookmark className="w-5 h-5" />
+            <Bookmark className="w-5 h-5" aria-hidden="true" />
             {bookmarks.length > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 bg-[var(--accent)] text-[var(--accent-text)] rounded-full text-[12px] font-bold flex items-center justify-center">
-                {bookmarks.length}
-              </span>
+              <span className="desk-icon-badge">{bookmarks.length}</span>
+            )}
+          </button>
+
+          {/* Mute Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              const nextMuted = !muted;
+              setMuted(nextMuted);
+              playPop(420, nextMuted);
+            }}
+            className="desk-icon-chip"
+            aria-pressed={muted}
+            title={muted ? 'Sound off' : 'Sound on'}
+            aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+          >
+            {muted ? (
+              <VolumeX className="w-5 h-5 text-[var(--text-muted)]" aria-hidden="true" />
+            ) : (
+              <Volume2 className="w-5 h-5" aria-hidden="true" />
             )}
           </button>
 
           {/* Dark / Light Toggle */}
           <button
-            onClick={() => setDarkMode(!darkMode)}
-            className={`min-w-[44px] min-h-[44px] p-2.5 rounded-md border transition flex items-center justify-center bg-[var(--bg-page)] border-[var(--border-color)] hover:border-[var(--accent)] ${
-              darkMode ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
-            }`}
+            type="button"
+            onClick={() => {
+              setDarkMode(!darkMode);
+              playPop(480, muted);
+            }}
+            className={`desk-icon-chip ${darkMode ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}`}
             title="Toggle theme"
+            aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
           >
-            {darkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            {darkMode ? <Sun className="w-5 h-5" aria-hidden="true" /> : <Moon className="w-5 h-5" aria-hidden="true" />}
           </button>
 
           {viewMode === 'admin' && (
-            <button 
+            <button
+              type="button"
               onClick={handleLogout}
-              className="min-h-[44px] text-[16px] font-medium bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 px-4 py-2 rounded-md transition ml-1"
+              className="desk-chip bg-[var(--accent)] text-[var(--accent-text)] border-[var(--accent)] ml-1"
             >
-              Log Out & Exit
+              Log Out &amp; Exit
             </button>
           )}
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-8">
+      <main className="desk-main">
         {viewMode === 'viewer' ? (
-          <div>
-            {loading ? (
-              <div className="border rounded-md p-10 sm:p-16 text-center max-w-xl mx-auto bg-[var(--bg-card)] border-[var(--border-color)]">
-                <div className="w-10 h-10 border-4 border-[var(--border-color)] border-t-[var(--accent)] rounded-full animate-spin mx-auto mb-4" />
-                <p className="text-[14px] lg:text-[15px] font-medium text-[var(--text-muted)]">
-                  Loading subjects...
-                </p>
-              </div>
-            ) : loadError && !hasData ? (
-              <div className="border rounded-md p-10 sm:p-16 text-center max-w-xl mx-auto bg-[var(--bg-card)] border-[var(--border-color)]">
-                <p className="text-[14px] lg:text-[15px] mb-5 text-[var(--text-muted)]">
-                  Couldn't load. Check your internet and try again.
-                </p>
-                <button
-                  onClick={fetchData}
-                  className="min-h-[44px] px-6 py-2.5 bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 text-[16px] font-medium rounded-md transition"
-                >
-                  Retry
-                </button>
-              </div>
-            ) : (
-              <>
-                {loadError && hasData && (
-                  <div className="max-w-5xl mx-auto mb-4 px-4 py-2.5 rounded-md border flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-card)] border-[var(--border-color)] text-[14px] lg:text-[15px] text-[var(--text-muted)]">
-                    <span>Couldn't refresh. Showing saved files.</span>
-                    <button
-                      type="button"
-                      onClick={fetchData}
-                      className="font-medium text-[var(--accent)] hover:underline"
-                    >
-                      Retry
-                    </button>
-                  </div>
-                )}
-
-                {currentBranchSubjects.length === 0 ? (
-              <div className="border rounded-md p-10 sm:p-16 text-center max-w-xl mx-auto bg-[var(--bg-card)] border-[var(--border-color)]">
-                <div className="w-14 h-14 bg-[var(--bg-page)] border border-[var(--border-color)] text-[var(--accent)] rounded-md flex items-center justify-center mx-auto mb-4">
-                  <Clock className="w-7 h-7" />
-                </div>
-                <h3 className="text-[24px] lg:text-[30px] font-semibold font-paper-serif tracking-tight mb-2">Coming Soon</h3>
-                <p className="text-[14px] lg:text-[15px] text-[var(--text-muted)]">
-                  No subjects added for {selectedBranch} Semester {selectedSemester} yet.
-                </p>
-              </div>
-            ) : (
-              <div className="max-w-5xl mx-auto">
-                {/* Subject Drawer Trigger */}
-                <div className="mb-5">
+          loading ? (
+            <div className="rounded-[20px] border p-10 sm:p-16 text-center max-w-xl mx-auto bg-[var(--bg-card)] border-[var(--border-color)]">
+              <div className="w-10 h-10 border-4 border-[var(--border-color)] border-t-[var(--accent)] rounded-full animate-spin mx-auto mb-4" />
+              <p className="text-[15px] font-medium text-[var(--text-muted)]">
+                Loading subjects...
+              </p>
+            </div>
+          ) : loadError && !hasData ? (
+            <div className="rounded-[20px] border p-10 sm:p-16 text-center max-w-xl mx-auto bg-[var(--bg-card)] border-[var(--border-color)]">
+              <p className="text-[15px] mb-5 text-[var(--text-muted)]">
+                Couldn't load. Check your internet and try again.
+              </p>
+              <button
+                type="button"
+                onClick={fetchData}
+                className="desk-chip px-6 bg-[var(--accent)] text-[var(--accent-text)] border-[var(--accent)]"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <>
+              {loadError && hasData && (
+                <div className="mb-4 px-4 py-2.5 rounded-full border flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-card)] border-[var(--border-color)] text-[14px] text-[var(--text-muted)]">
+                  <span>Couldn't refresh. Showing saved files.</span>
                   <button
-                    ref={subjectBtnRef}
                     type="button"
-                    onClick={() => setIsSubjectDrawerOpen(true)}
-                    aria-expanded={isSubjectDrawerOpen}
-                    aria-haspopup="dialog"
-                    className="inline-flex items-center space-x-2.5 max-w-full min-h-[44px] px-4 py-2 rounded-md text-[16px] font-medium border transition bg-[var(--bg-card)] border-[var(--border-color)] text-[var(--text-main)] hover:border-[var(--accent)]"
+                    onClick={fetchData}
+                    className="font-bold text-[var(--accent)] hover:underline"
                   >
-                    <Menu className="w-5 h-5 shrink-0 text-[var(--accent)]" />
-                    <span className="truncate font-paper-serif">{currentSubjectData ? currentSubjectData.name : 'Select Subject'}</span>
-                    <ChevronDown className="w-5 h-5 shrink-0 text-[var(--text-muted)]" />
+                    Retry
                   </button>
                 </div>
+              )}
 
-                {/* Content Viewer */}
-                <div className="border rounded-md p-5 sm:p-8 bg-[var(--bg-card)] border-[var(--border-color)]">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 pb-6 border-b border-[var(--border-color)]">
-                    <div className="min-w-0">
-                      <h3 className="text-[24px] lg:text-[30px] leading-tight font-semibold font-paper-serif tracking-tight break-words">{currentSubjectData ? currentSubjectData.name : 'Select a Subject'}</h3>
-                      <p className="text-[14px] lg:text-[15px] text-[var(--text-muted)] mt-1.5">Preview items in-browser or download them instantly.</p>
+              {currentBranchSubjects.length === 0 ? (
+                <div className="rounded-[20px] border p-10 sm:p-16 text-center max-w-xl mx-auto bg-[var(--bg-card)] border-[var(--border-color)]">
+                  <div className="w-14 h-14 bg-[var(--bg-page)] border border-[var(--border-color)] text-[var(--accent)] rounded-full flex items-center justify-center mx-auto mb-4">
+                    <Clock className="w-7 h-7" aria-hidden="true" />
+                  </div>
+                  <h3 className="text-[26px] font-bold tracking-tight mb-2">Coming Soon</h3>
+                  <p className="text-[15px] text-[var(--text-muted)]">
+                    No subjects added for {selectedBranch} Semester {selectedSemester} yet.
+                  </p>
+                </div>
+              ) : (
+                <div className={`desk-grid ${loadError && hasData ? 'has-banner' : ''}`}>
+                  {/* Left: Card Wallet */}
+                  <Wallet
+                    subjects={currentBranchSubjects}
+                    selectedSubject={selectedSubject}
+                    currentSubjectName={currentSubjectData?.name}
+                    isOpen={isWalletOpen}
+                    onToggleOpen={() => {
+                      setIsWalletOpen(prev => !prev);
+                      playPop(300, muted);
+                    }}
+                    onSelectSubject={(id) => {
+                      setSelectedSubject(id);
+                      setIsWalletOpen(false);
+                      playPop(520, muted);
+                    }}
+                  />
+
+                  {/* Right: Title, View Switch, Arrows, Controls, Rack / List */}
+                  <section className={`desk-stage ${currentView === 'list' ? 'as-list' : ''}`}>
+                    <div className="desk-top">
+                      <h1 className="desk-top-title">
+                        {currentSubjectData ? currentSubjectData.name : 'Select a Subject'}
+                      </h1>
+                      <div className="desk-switch" role="group" aria-label="View">
+                        <button
+                          type="button"
+                          aria-pressed={currentView === 'rack'}
+                          onClick={() => {
+                            setCurrentView('rack');
+                            playPop(340, muted);
+                          }}
+                        >
+                          Rack
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={currentView === 'list'}
+                          onClick={() => {
+                            setCurrentView('list');
+                            playPop(460, muted);
+                          }}
+                        >
+                          List
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        className="desk-arrow"
+                        aria-label="Previous files"
+                        onClick={() => {
+                          scrollRack(-256);
+                          playPop(330, muted);
+                        }}
+                      >
+                        ←
+                      </button>
+                      <button
+                        type="button"
+                        className="desk-arrow"
+                        aria-label="Next files"
+                        onClick={() => {
+                          scrollRack(256);
+                          playPop(450, muted);
+                        }}
+                      >
+                        →
+                      </button>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                      {/* Download All Action */}
-                      {filteredDisplayItems.length > 0 && (
+                    <div className="desk-controls">
+                      <div className="desk-tabs" role="group" aria-label="Material type">
                         <button
-                          onClick={() => handleDownloadAll(filteredDisplayItems)}
-                          className="min-h-[44px] px-4 py-2 rounded-md text-[16px] font-medium border flex items-center space-x-2 transition bg-[var(--bg-page)] border-[var(--border-color)] text-[var(--text-main)] hover:border-[var(--accent)]"
-                          title="Download all items shown in this tab"
-                        >
-                          <ArrowDownToLine className="w-5 h-5 text-[var(--accent)] shrink-0" />
-                          <span className="hidden md:inline">Download Tab</span>
-                        </button>
-                      )}
-
-                      <div className="flex p-1 rounded-md border bg-[var(--bg-page)] border-[var(--border-color)]">
-                        <button
-                          onClick={() => setActiveTab('files')}
-                          className={`min-h-[44px] px-4 py-2 rounded-md text-[16px] font-medium transition ${
-                            activeTab === 'files' 
-                              ? 'bg-[var(--bg-card)] text-[var(--text-main)] border border-[var(--border-color)]'
-                              : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
-                          }`}
+                          type="button"
+                          aria-pressed={activeTab === 'files'}
+                          onClick={() => {
+                            setActiveTab('files');
+                            playPop(400, muted);
+                          }}
+                          className="desk-tab"
                         >
                           Notes ({subjectFiles.length})
                         </button>
                         <button
-                          onClick={() => setActiveTab('tutorials')}
-                          className={`min-h-[44px] px-4 py-2 rounded-md text-[16px] font-medium transition ${
-                            activeTab === 'tutorials' 
-                              ? 'bg-[var(--bg-card)] text-[var(--text-main)] border border-[var(--border-color)]'
-                              : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
-                          }`}
+                          type="button"
+                          aria-pressed={activeTab === 'tutorials'}
+                          onClick={() => {
+                            setActiveTab('tutorials');
+                            playPop(400, muted);
+                          }}
+                          className="desk-tab"
                         >
                           Sheets ({subjectTutorials.length})
                         </button>
                       </div>
-                    </div>
-                  </div>
 
-                  <div className="relative mb-6">
-                    <Search className="w-5 h-5 text-[var(--text-muted)] absolute left-4 top-1/2 -translate-y-1/2" />
-                    <input 
-                      type="text"
-                      placeholder={`Search in ${currentSubjectData ? currentSubjectData.name : ''}...`}
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full min-h-[44px] border rounded-md pl-12 pr-4 py-3 text-[16px] focus:outline-none focus:border-[var(--accent)] transition bg-[var(--bg-page)] border-[var(--border-color)] text-[var(--text-main)] placeholder:text-[var(--text-muted)]"
-                    />
-                  </div>
+                      <div className="desk-search-wrap">
+                        <Search className="desk-search-icon" aria-hidden="true" />
+                        <input
+                          type="text"
+                          aria-label={`Search in ${currentSubjectData ? currentSubjectData.name : 'subject'}`}
+                          placeholder={`Search in ${currentSubjectData ? currentSubjectData.name : ''}...`}
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          className="desk-search-input"
+                        />
+                      </div>
 
-                  <div className="space-y-4">
-                      {filteredDisplayItems.length > 0 ? (
-                        filteredDisplayItems.map((item) => {
-                          const isBookmarked = bookmarks.some(b => b.id === item.id);
-                          return (
-                            <div 
-                              key={item.id} 
-                              className="p-4 sm:p-5 rounded-md border transition flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[var(--bg-page)] border-[var(--border-color)]"
-                            >
-                              <div className="min-w-0">
-                                <div className="flex items-start space-x-2.5 mb-1">
-                                  <FileText className="w-5 h-5 text-[var(--accent)] shrink-0 mt-0.5" />
-                                  <h4 className="text-[17px] lg:text-[18px] font-semibold font-paper-serif break-words">{item.title}</h4>
-                                </div>
-                                {item.description && <p className="text-[14px] lg:text-[15px] text-[var(--text-muted)] ml-7.5">{item.description}</p>}
-                                {(item.size || item.instructor) && (
-                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 ml-7.5 mt-2 text-[12px] lg:text-[13px] text-[var(--text-muted)]">
-                                    {item.size && <span>{item.size}</span>}
-                                    {item.instructor && <span>• {item.instructor}</span>}
-                                  </div>
-                                )}
-                              </div>
-
-                              <div className="flex items-center space-x-2.5 shrink-0">
-                                {/* Star Bookmark Button */}
-                                <button
-                                  onClick={() => toggleBookmark(item)}
-                                  className={`min-w-[44px] min-h-[44px] p-2.5 rounded-md transition flex items-center justify-center ${
-                                    isBookmarked 
-                                      ? 'text-[var(--accent)] bg-[var(--bg-card)] border border-[var(--border-color)]' 
-                                      : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
-                                  }`}
-                                  title={isBookmarked ? "Remove Bookmark" : "Bookmark Resource"}
-                                >
-                                  <Star className={`w-5 h-5 ${isBookmarked ? 'fill-current' : ''}`} />
-                                </button>
-
-                                <button
-                                  onClick={() => setPreviewItem(item)}
-                                  className="min-h-[44px] px-4 py-2 text-[16px] font-medium rounded-md border transition flex items-center space-x-2 bg-[var(--bg-card)] border-[var(--border-color)] text-[var(--text-main)] hover:border-[var(--accent)]"
-                                >
-                                  <Eye className="w-5 h-5 text-[var(--accent)] shrink-0" />
-                                  <span>Preview</span>
-                                </button>
-                                
-                                <a 
-                                  href={item.downloadUrl || item.url} 
-                                  download 
-                                  className="min-w-[44px] min-h-[44px] p-2.5 text-[var(--accent)] rounded-md border transition flex items-center justify-center bg-[var(--bg-card)] border-[var(--border-color)] hover:border-[var(--accent)]" 
-                                  title="Download"
-                                >
-                                  <Download className="w-5 h-5" />
-                                </a>
-                              </div>
-                            </div>
-                          );
-                        })
-                      ) : (
-                        <p className="text-[14px] lg:text-[15px] text-[var(--text-muted)] text-center py-10">No materials uploaded here yet.</p>
+                      {filteredDisplayItems.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playPop(420, muted);
+                            handleDownloadAll(filteredDisplayItems);
+                          }}
+                          className="desk-chip desk-download-tab"
+                          title="Download all items shown in this tab"
+                        >
+                          <ArrowDownToLine className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span className="hidden sm:inline">Download Tab</span>
+                        </button>
                       )}
-                  </div>
+                    </div>
+
+                    <Rack
+                      items={filteredDisplayItems}
+                      subjectName={currentSubjectData?.name}
+                      bookmarks={bookmarks}
+                      rackRef={rackRef}
+                      onPreview={(item) => {
+                        setPreviewItem(item);
+                        playPop(360, muted);
+                      }}
+                      onToggleBookmark={toggleBookmark}
+                      onDownload={() => playPop(420, muted)}
+                      onRackKeyDown={handleRackKeyDown}
+                    />
+                  </section>
                 </div>
-              </div>
-                )}
-              </>
-            )}
-          </div>
+              )}
+            </>
+          )
         ) : (
           <Suspense
             fallback={
-              <div className="border rounded-md p-10 sm:p-16 text-center max-w-xl mx-auto bg-[var(--bg-card)] border-[var(--border-color)]">
+              <div className="rounded-[20px] border p-10 sm:p-16 text-center max-w-xl mx-auto bg-[var(--bg-card)] border-[var(--border-color)]">
                 <div className="w-10 h-10 border-4 border-[var(--border-color)] border-t-[var(--accent)] rounded-full animate-spin mx-auto mb-4" />
-                <p className="text-[14px] lg:text-[15px] font-medium text-[var(--text-muted)]">
+                <p className="text-[15px] font-medium text-[var(--text-muted)]">
                   Loading admin panel...
                 </p>
               </div>
             }
           >
-            <AdminSuite 
-              resources={resources} 
+            <AdminSuite
+              resources={resources}
               subjects={subjects}
               branches={branches}
               darkMode={darkMode}
-              onDataChange={fetchData} 
+              onDataChange={fetchData}
             />
           </Suspense>
         )}
       </main>
 
-      {/* Subjects Drawer */}
-      {isSubjectDrawerOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end lg:items-stretch lg:justify-start bg-black/50 drawer-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsSubjectDrawerOpen(false);
-          }}
-        >
-          <div
-            ref={subjectDrawerRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Subjects"
-            tabIndex={-1}
-            className="w-full max-h-[75vh] lg:max-h-none lg:h-full lg:w-80 rounded-t-md lg:rounded-none p-5 sm:p-6 flex flex-col focus:outline-none drawer-panel bg-[var(--bg-card)] text-[var(--text-main)] border-t lg:border-t-0 lg:border-r border-[var(--border-color)]"
-          >
-            <div className="shrink-0 flex items-center justify-between pb-4 mb-4 border-b border-[var(--border-color)]">
-              <h3 className="font-semibold font-paper-serif text-[24px] lg:text-[30px] tracking-tight">Subjects</h3>
-              <button
-                type="button"
-                onClick={() => setIsSubjectDrawerOpen(false)}
-                aria-label="Close subjects"
-                className="min-w-[44px] min-h-[44px] p-2.5 rounded-md transition flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-page)]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
-              {currentBranchSubjects.map(subject => (
-                <button
-                  key={subject.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedSubject(subject.id);
-                    setSearchQuery('');
-                    setIsSubjectDrawerOpen(false);
-                  }}
-                  className={`w-full min-h-[44px] text-left px-4 py-3 rounded-md text-[17px] lg:text-[18px] font-medium transition flex items-center justify-between border ${
-                    selectedSubject === subject.id
-                      ? 'bg-[var(--accent)] text-[var(--accent-text)] border-[var(--accent)]'
-                      : 'bg-[var(--bg-page)] border-[var(--border-color)] text-[var(--text-main)] hover:border-[var(--accent)]'
-                  }`}
-                >
-                  <span className="truncate pr-2 font-paper-serif">{subject.name}</span>
-                  <ChevronRight className={`w-5 h-5 shrink-0 ${selectedSubject === subject.id ? 'text-[var(--accent-text)]' : 'text-[var(--text-muted)]'}`} />
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Bookmarks Drawer */}
       {isBookmarkDrawerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/50">
-          <div className="w-full max-w-md h-full p-5 sm:p-6 flex flex-col justify-between transition-transform duration-300 bg-[var(--bg-card)] text-[var(--text-main)] border-l border-[var(--border-color)]">
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/55"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setIsBookmarkDrawerOpen(false);
+              playPop(260, muted);
+            }
+          }}
+        >
+          <div className="w-full max-w-md h-full p-5 sm:p-6 flex flex-col justify-between bg-[var(--bg-card)] text-[var(--text-main)] border-l border-[var(--border-color)]">
             <div className="flex-1 min-h-0 flex flex-col">
               <div className="flex items-center justify-between pb-4 border-b border-[var(--border-color)] mb-4 shrink-0">
                 <div className="flex items-center space-x-2.5">
-                  <Bookmark className="w-5 h-5 text-[var(--accent)] shrink-0" />
-                  <h3 className="font-semibold font-paper-serif text-[24px] lg:text-[30px]">Bookmarks ({bookmarks.length})</h3>
+                  <Bookmark className="w-5 h-5 text-[var(--accent)] shrink-0" aria-hidden="true" />
+                  <h3 className="font-bold text-[24px]">Bookmarks ({bookmarks.length})</h3>
                 </div>
-                <button 
-                  onClick={() => setIsBookmarkDrawerOpen(false)}
-                  className="min-w-[44px] min-h-[44px] p-2.5 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-page)]"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsBookmarkDrawerOpen(false);
+                    playPop(260, muted);
+                  }}
+                  aria-label="Close bookmarks"
+                  className="desk-icon-chip"
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-5 h-5" aria-hidden="true" />
                 </button>
               </div>
 
               {bookmarks.length === 0 ? (
                 <div className="text-center py-16 text-[var(--text-muted)]">
-                  <Star className="w-8 h-8 mx-auto mb-2 opacity-30" />
-                  <p className="text-[14px] lg:text-[15px]">No bookmarks saved yet.</p>
-                  <p className="text-[12px] lg:text-[13px] mt-1">Star items in subjects to access them quickly here.</p>
+                  <Star className="w-8 h-8 mx-auto mb-2 opacity-30" aria-hidden="true" />
+                  <p className="text-[15px]">No bookmarks saved yet.</p>
+                  <p className="text-[13px] mt-1">Star items in subjects to access them quickly here.</p>
                 </div>
               ) : (
                 <div className="space-y-3 overflow-y-auto pr-1 flex-1">
                   {bookmarks.map((b) => (
-                    <div 
-                      key={b.id} 
-                      className="p-3.5 rounded-md border flex items-center justify-between gap-2 bg-[var(--bg-page)] border-[var(--border-color)]"
+                    <div
+                      key={b.id}
+                      className="p-3.5 rounded-[14px] border flex items-center justify-between gap-2 bg-[var(--bg-page)] border-[var(--border-color)]"
                     >
                       <div className="pr-2 min-w-0">
-                        <p className="text-[17px] lg:text-[18px] font-semibold font-paper-serif truncate">{b.title}</p>
-                        <p className="text-[12px] lg:text-[13px] text-[var(--text-muted)] mt-0.5 truncate">{b.subjectName || 'Study Material'}</p>
+                        <p className="text-[16px] font-bold truncate">{b.title}</p>
+                        <p className="text-[13px] text-[var(--text-muted)] mt-0.5 truncate">{b.subjectName || 'Study Material'}</p>
                       </div>
                       <div className="flex items-center space-x-1.5 shrink-0">
                         <button
+                          type="button"
                           onClick={() => {
                             setPreviewItem(b);
                             setIsBookmarkDrawerOpen(false);
+                            playPop(360, muted);
                           }}
-                          className="min-w-[44px] min-h-[44px] p-2.5 rounded-md flex items-center justify-center border bg-[var(--bg-card)] border-[var(--border-color)] hover:border-[var(--accent)]"
+                          className="desk-icon-chip"
                           title="Preview"
+                          aria-label={`Preview ${b.title}`}
                         >
-                          <Eye className="w-5 h-5 text-[var(--accent)]" />
+                          <Eye className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
                         </button>
                         <a
                           href={b.downloadUrl || b.url}
                           download
-                          className="min-w-[44px] min-h-[44px] p-2.5 rounded-md flex items-center justify-center border bg-[var(--bg-card)] border-[var(--border-color)] text-[var(--accent)] hover:border-[var(--accent)]"
+                          className="desk-icon-chip text-[var(--accent)]"
                           title="Download"
+                          aria-label={`Download ${b.title}`}
                         >
-                          <Download className="w-5 h-5" />
+                          <Download className="w-4 h-4" aria-hidden="true" />
                         </a>
                         <button
+                          type="button"
                           onClick={() => toggleBookmark(b)}
-                          className="min-w-[44px] min-h-[44px] p-2.5 flex items-center justify-center text-[var(--text-muted)] hover:text-[#ff3b30] transition"
+                          className="desk-icon-chip text-[var(--text-muted)] hover:text-[#ff3b30]"
                           title="Remove"
+                          aria-label={`Remove bookmark for ${b.title}`}
                         >
-                          <Trash2 className="w-5 h-5" />
+                          <Trash2 className="w-4 h-4" aria-hidden="true" />
                         </button>
                       </div>
                     </div>
@@ -803,10 +878,11 @@ export default function App() {
 
             {bookmarks.length > 0 && (
               <button
+                type="button"
                 onClick={() => handleDownloadAll(bookmarks)}
-                className="w-full min-h-[44px] mt-4 bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 py-3 rounded-md text-[16px] font-semibold flex items-center justify-center space-x-2 transition shrink-0"
+                className="w-full min-h-[44px] mt-4 bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 py-3 rounded-full text-[15px] font-bold flex items-center justify-center space-x-2 transition shrink-0"
               >
-                <Download className="w-5 h-5" />
+                <Download className="w-5 h-5" aria-hidden="true" />
                 <span>Download All Saved Bookmarks</span>
               </button>
             )}
@@ -816,31 +892,48 @@ export default function App() {
 
       {/* In-Browser Preview Modal */}
       {previewItem && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 md:p-8">
-          <div className="border rounded-md w-full max-w-5xl h-[85vh] flex flex-col overflow-hidden relative bg-[var(--bg-card)] border-[var(--border-color)]">
+        <div
+          className="fixed inset-0 bg-black/65 flex items-center justify-center z-50 p-4 md:p-8"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setPreviewItem(null);
+              playPop(260, muted);
+            }
+          }}
+        >
+          <div className="desk-dialog-pop border rounded-[16px] w-full max-w-5xl h-[85vh] flex flex-col overflow-hidden relative bg-[var(--bg-card)] border-[var(--border-color)]">
             <div className="px-4 sm:px-6 py-4 border-b flex items-center justify-between gap-3 bg-[var(--bg-page)] border-[var(--border-color)]">
               <div className="min-w-0">
-                <h3 className="text-[17px] lg:text-[18px] font-semibold font-paper-serif truncate">{previewItem.title}</h3>
-                <p className="text-[12px] lg:text-[13px] text-[var(--text-muted)]">In-browser document preview mode</p>
+                <h3 className="text-[18px] font-bold truncate">{previewItem.title}</h3>
+                <p className="text-[13px] text-[var(--text-muted)]">In-browser document preview mode</p>
               </div>
-              <div className="flex items-center space-x-2.5 shrink-0">
-                <a href={previewItem.downloadUrl || previewItem.url} download className="min-h-[44px] px-4 py-2 bg-[var(--accent)] text-[var(--accent-text)] text-[16px] font-medium rounded-md hover:opacity-90 transition flex items-center space-x-2">
-                  <Download className="w-5 h-5" />
+              <div className="flex items-center space-x-2 shrink-0">
+                <a
+                  href={previewItem.downloadUrl || previewItem.url}
+                  download
+                  className="desk-chip bg-[var(--accent)] text-[var(--accent-text)] border-[var(--accent)]"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
                   <span className="hidden sm:inline">Download</span>
                 </a>
-                <button 
-                  onClick={() => setPreviewItem(null)} 
-                  className="min-w-[44px] min-h-[44px] p-2.5 rounded-md border flex items-center justify-center transition bg-[var(--bg-card)] border-[var(--border-color)] text-[var(--text-main)] hover:border-[var(--accent)]"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewItem(null);
+                    playPop(260, muted);
+                  }}
+                  aria-label="Close preview"
+                  className="desk-icon-chip"
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-5 h-5" aria-hidden="true" />
                 </button>
               </div>
             </div>
             <div className="flex-1 bg-[var(--bg-page)] flex items-center justify-center p-4">
-              <iframe 
-                src={previewItem.previewUrl || previewItem.url} 
-                title={previewItem.title} 
-                className="w-full h-full rounded-md border border-[var(--border-color)] bg-white" 
+              <iframe
+                src={previewItem.previewUrl || previewItem.url}
+                title={previewItem.title}
+                className="w-full h-full rounded-[10px] border border-[var(--border-color)] bg-white"
               />
             </div>
           </div>
@@ -849,40 +942,45 @@ export default function App() {
 
       {/* Admin Auth Modal */}
       {isAdminOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="border rounded-md p-6 sm:p-8 max-w-md w-full relative bg-[var(--bg-card)] border-[var(--border-color)]">
-            <button 
-              onClick={() => setIsAdminOpen(false)} 
-              className="absolute top-4 right-4 min-w-[44px] min-h-[44px] p-2.5 rounded-md border flex items-center justify-center bg-[var(--bg-page)] border-[var(--border-color)] text-[var(--text-muted)] hover:text-[var(--text-main)]"
+        <div className="fixed inset-0 bg-black/55 flex items-center justify-center z-50 p-4">
+          <div className="desk-dialog-pop border rounded-[20px] p-6 sm:p-8 max-w-md w-full relative bg-[var(--bg-card)] border-[var(--border-color)]">
+            <button
+              type="button"
+              onClick={() => setIsAdminOpen(false)}
+              aria-label="Close admin login"
+              className="desk-icon-chip absolute top-4 right-4"
             >
-              <X className="w-5 h-5" />
+              <X className="w-5 h-5" aria-hidden="true" />
             </button>
             <div className="text-center mb-6 pt-2">
-              <div className="w-12 h-12 bg-[var(--bg-page)] border border-[var(--border-color)] text-[var(--accent)] rounded-md flex items-center justify-center mx-auto mb-3">
-                <Lock className="w-6 h-6" />
+              <div className="w-12 h-12 bg-[var(--bg-page)] border border-[var(--border-color)] text-[var(--accent)] rounded-full flex items-center justify-center mx-auto mb-3">
+                <Lock className="w-6 h-6" aria-hidden="true" />
               </div>
-              <h3 className="font-semibold font-paper-serif text-[24px] lg:text-[30px] tracking-tight">Admin Authorization</h3>
-              <p className="text-[14px] lg:text-[15px] text-[var(--text-muted)] mt-1">Sign in with Firebase Admin credentials.</p>
+              <h3 className="font-bold text-[26px] tracking-tight">Admin Authorization</h3>
+              <p className="text-[14px] text-[var(--text-muted)] mt-1">Sign in with Firebase Admin credentials.</p>
             </div>
             <form onSubmit={handleLogin} className="space-y-4">
-              <input 
+              <input
                 type="email"
                 placeholder="Admin Email"
                 value={emailInput}
                 onChange={(e) => setEmailInput(e.target.value)}
-                className="w-full min-h-[44px] border rounded-md px-4 py-3 text-[16px] focus:outline-none focus:border-[var(--accent)] transition bg-[var(--bg-page)] border-[var(--border-color)] text-[var(--text-main)] placeholder:text-[var(--text-muted)]"
+                className="w-full min-h-[44px] border rounded-full px-4 py-2.5 text-[15px] focus:outline-none focus:border-[var(--focus-ring)] transition bg-[var(--bg-page)] border-[var(--border-color)] text-[var(--text-main)] placeholder:text-[var(--text-muted)]"
                 autoFocus
                 required
               />
-              <input 
+              <input
                 type="password"
                 placeholder="Password"
                 value={passwordInput}
                 onChange={(e) => setPasswordInput(e.target.value)}
-                className="w-full min-h-[44px] border rounded-md px-4 py-3 text-[16px] focus:outline-none focus:border-[var(--accent)] transition bg-[var(--bg-page)] border-[var(--border-color)] text-[var(--text-main)] placeholder:text-[var(--text-muted)]"
+                className="w-full min-h-[44px] border rounded-full px-4 py-2.5 text-[15px] focus:outline-none focus:border-[var(--focus-ring)] transition bg-[var(--bg-page)] border-[var(--border-color)] text-[var(--text-main)] placeholder:text-[var(--text-muted)]"
                 required
               />
-              <button type="submit" className="w-full min-h-[44px] bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 font-medium py-3 rounded-md text-[16px] transition">
+              <button
+                type="submit"
+                className="w-full min-h-[44px] bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 font-bold py-3 rounded-full text-[15px] transition"
+              >
                 Sign In to Admin
               </button>
             </form>
